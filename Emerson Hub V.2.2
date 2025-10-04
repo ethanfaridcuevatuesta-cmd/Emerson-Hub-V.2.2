@@ -1,0 +1,348 @@
+-- Emerson Hub v2.2 (LocalScript)
+-- Pegar en StarterPlayerScripts (o ejecutar en cliente de prueba).
+-- UI y todas las opciones se mantienen exactamente como en v1.8 (sin cambiar forma/posiciones).
+-- ÚNICAS diferencias: Highest Value ahora escucha REMOTE del servidor, y SpeedBoost optimizado.
+-- RemoteEvent esperado: "EmersonHub_Highest_Remote_v2_2" (el ServerScript anterior crea/usa ese nombre).
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local char, humanoid, rootPart
+
+-- rebind character on spawn
+local function bindCharacter(c)
+    char = c
+    humanoid = c:FindFirstChildOfClass("Humanoid") or c:WaitForChild("Humanoid")
+    rootPart = c:FindFirstChild("HumanoidRootPart") or c:WaitForChild("HumanoidRootPart")
+    -- reapply speed if it was enabled previously (we only set on toggle)
+    if _G.Emerson_SpeedBoost_Active then
+        pcall(function() humanoid.WalkSpeed = 48 end)
+    else
+        pcall(function() humanoid.WalkSpeed = 16 end)
+    end
+end
+player.CharacterAdded:Connect(bindCharacter)
+if player.Character then bindCharacter(player.Character) end
+
+-- Estado persistente (no tocar)
+local savedPos = nil
+local multiJumpEnabled = false
+local jumps = 0
+local maxJumps = 3
+local speedBoostEnabled = false
+local noclipEnabled = false
+local highestEnabled = false
+
+-- util: mostrar notificación/transitoria personalizada (abajo-derecha)
+local function ShowConfirmation(msg)
+    local gui = player:WaitForChild("PlayerGui")
+    local holder = gui:FindFirstChild("Emerson_HighestConfirm")
+    if holder then holder:Destroy() end
+    holder = Instance.new("ScreenGui", gui)
+    holder.Name = "Emerson_HighestConfirm"
+    holder.ResetOnSpawn = false
+    local frame = Instance.new("Frame", holder)
+    frame.Size = UDim2.new(0, 320, 0, 36)
+    frame.Position = UDim2.new(1, -340, 1, -70) -- abajo-derecha
+    frame.BackgroundColor3 = Color3.fromRGB(0,0,0)
+    frame.BackgroundTransparency = 0.35
+    local rc = Instance.new("UICorner", frame); rc.CornerRadius = UDim.new(0,6)
+    local lbl = Instance.new("TextLabel", frame)
+    lbl.Size = UDim2.new(1,-12,1,0); lbl.Position = UDim2.new(0,6,0,0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextScaled = true
+    lbl.TextColor3 = Color3.new(1,1,1)
+    lbl.Text = msg
+    -- fade out
+    task.delay(2.5, function() if holder and holder.Parent then holder:Destroy() end end)
+end
+
+-- UI CREATION (idéntica a v1.8 visual / layout)
+local function createUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "EmersonHub_v2_2"
+    gui.ResetOnSpawn = false
+    gui.Parent = player:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame", gui)
+    frame.Name = "MainFrame"
+    frame.Size = UDim2.new(0, 260, 0, 300)
+    frame.Position = UDim2.new(0.35, 0, 0.22, 0)
+    frame.BackgroundColor3 = Color3.fromRGB(255,255,255)
+    frame.BorderSizePixel = 0
+    local rc = Instance.new("UICorner", frame); rc.CornerRadius = UDim.new(0,8)
+
+    local titleBar = Instance.new("Frame", frame)
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1,0,0,36)
+    titleBar.Position = UDim2.new(0,0,0,0)
+    titleBar.BackgroundTransparency = 1
+
+    local titleLabel = Instance.new("TextLabel", titleBar)
+    titleLabel.Size = UDim2.new(0.85,0,1,0)
+    titleLabel.Position = UDim2.new(0,6,0,0)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Font = Enum.Font.Gotham
+    titleLabel.TextScaled = true
+    titleLabel.Text = "🦷 Emerson Hub — v2.2"
+    titleLabel.TextColor3 = Color3.fromRGB(0,0,0)
+    titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+    local toothBtn = Instance.new("TextButton", titleBar)
+    toothBtn.Size = UDim2.new(0.14, -8, 0.9, 0)
+    toothBtn.Position = UDim2.new(0.86, 4, 0.05, 0)
+    toothBtn.Text = "🦷"
+    toothBtn.Font = Enum.Font.SourceSans
+    toothBtn.TextScaled = true
+    toothBtn.BackgroundTransparency = 1
+
+    local miniBtn = Instance.new("TextButton", gui)
+    miniBtn.Name = "MiniBtn"
+    miniBtn.Size = UDim2.new(0, 44, 0, 44)
+    miniBtn.Position = UDim2.new(0.35, 0, 0.22, 0)
+    miniBtn.Text = "🦷"
+    miniBtn.Font = Enum.Font.SourceSans
+    miniBtn.TextScaled = true
+    miniBtn.BackgroundTransparency = 0.2
+    miniBtn.Visible = false
+    local miniRC = Instance.new("UICorner", miniBtn); miniRC.CornerRadius = UDim.new(0,8)
+
+    local Scroll = Instance.new("ScrollingFrame", frame)
+    Scroll.Name = "OptionsScroll"
+    Scroll.Size = UDim2.new(1, -16, 1, -56)
+    Scroll.Position = UDim2.new(0,8,0,40)
+    Scroll.BackgroundTransparency = 1
+    Scroll.ScrollBarThickness = 6
+    local layout = Instance.new("UIListLayout", Scroll); layout.Padding = UDim.new(0,8); layout.SortOrder = Enum.SortOrder.LayoutOrder
+    local pad = Instance.new("UIPadding", Scroll); pad.PaddingLeft = UDim.new(0,6); pad.PaddingRight = UDim.new(0,6); pad.PaddingTop = UDim.new(0,6)
+
+    -- rainbow driver
+    local rainbow = {h = 0, col = Color3.fromRGB(255,0,0)}
+    task.spawn(function()
+        while true do
+            rainbow.h = (rainbow.h + 3) % 360
+            rainbow.col = Color3.fromHSV(rainbow.h/360, 1, 1)
+            task.wait(0.04)
+        end
+    end)
+
+    local function CreateOption(name, callback)
+        local rect = Instance.new("Frame", Scroll)
+        rect.Name = "OptRect_"..name:gsub("%s+","")
+        rect.Size = UDim2.new(1,0,0,36)
+        rect.BackgroundColor3 = Color3.fromRGB(119,136,153)
+        rect.BorderSizePixel = 0
+        local rcc = Instance.new("UICorner", rect); rcc.CornerRadius = UDim.new(0,6)
+        local stroke = Instance.new("UIStroke", rect); stroke.Thickness = 2
+        local btn = Instance.new("TextButton", rect)
+        btn.Size = UDim2.new(1,-8,1,-8); btn.Position = UDim2.new(0,4,0,4)
+        btn.BackgroundTransparency = 1
+        btn.Font = Enum.Font.SourceSans
+        btn.TextScaled = true
+        btn.Text = name
+        btn.TextColor3 = rainbow.col
+        btn.AutoButtonColor = true
+        btn.MouseButton1Click:Connect(function() callback(btn) end)
+        task.spawn(function()
+            while rect.Parent do
+                stroke.Color = rainbow.col
+                if btn.Parent then btn.TextColor3 = rainbow.col end
+                task.wait(0.04)
+            end
+        end)
+        return rect, btn
+    end
+
+    -- draggable behavior (same as v1.8)
+    local dragging, dragStart, startPos
+    titleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+
+    local minimized = false
+    local function minimize() minimized = true; frame.Visible = false; miniBtn.Position = frame.Position; miniBtn.Visible = true end
+    local function restore() minimized = false; frame.Visible = true; miniBtn.Visible = false end
+    toothBtn.MouseButton1Click:Connect(function() if minimized then restore() else minimize() end end)
+    miniBtn.MouseButton1Click:Connect(function() restore() end)
+
+    return {
+        Gui = gui,
+        Frame = frame,
+        Scroll = Scroll,
+        CreateOption = CreateOption,
+        ShowMessage = function(t) ShowConfirmation(t) end
+    }
+end
+
+local UI = createUI()
+
+-- === Opciones EXACTAS (sin cambiar lógica de presentación) ===
+UI.CreateOption("Guardar TP 1", function()
+    if rootPart and rootPart.CFrame then savedPos = rootPart.CFrame; UI.ShowMessage("📍 TP 1 guardado") else UI.ShowMessage("⚠️ No se pudo guardar posición") end
+end)
+
+UI.CreateOption("Ir a TP 1", function()
+    if savedPos and rootPart then pcall(function() rootPart.CFrame = savedPos end); UI.ShowMessage("✅ Teletransportado a TP 1") else UI.ShowMessage("⚠️ No hay TP guardado") end
+end)
+
+UI.CreateOption("Multi Jump", function()
+    multiJumpEnabled = not multiJumpEnabled
+    UI.ShowMessage(multiJumpEnabled and "🟢 Multi Jump activado" or "🔴 Multi Jump desactivado")
+end)
+
+UI.CreateOption("Speed Boost", function()
+    speedBoostEnabled = not speedBoostEnabled
+    _G.Emerson_SpeedBoost_Active = speedBoostEnabled
+    if speedBoostEnabled and humanoid then
+        pcall(function() humanoid.WalkSpeed = 48 end)
+    elseif humanoid then
+        pcall(function() humanoid.WalkSpeed = 16 end)
+    end
+    UI.ShowMessage(speedBoostEnabled and "🟢 Speed Boost activado" or "🔴 Speed Boost desactivado")
+end)
+
+UI.CreateOption("Noclip", function()
+    noclipEnabled = not noclipEnabled
+    UI.ShowMessage(noclipEnabled and "🟢 Noclip activado" or "🔴 Noclip desactivado")
+end)
+
+-- Aimbot: REMOVIDO en v2.2 (no se crea la fila)
+
+-- ===== Highest Value: ahora recibe del servidor via RemoteEvent =====
+local REMOTE_NAME = "EmersonHub_Highest_Remote_v2_2"
+local highestRemote = nil
+local HB_NAME = "Emerson_HighestBB_v2_2"
+local currentHighest = nil
+
+-- helper to get rep part
+local function getRepPart(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst end
+    if inst.PrimaryPart and inst.PrimaryPart:IsA("BasePart") then return inst.PrimaryPart end
+    for _,d in pairs(inst:GetDescendants()) do if d:IsA("BasePart") then return d end end
+    return nil
+end
+
+local function clearHighest()
+    if currentHighest and currentHighest.Parent then
+        for _,c in pairs(currentHighest:GetDescendants()) do
+            if c:IsA("BillboardGui") and c.Name == HB_NAME then c:Destroy() end
+        end
+    end
+    currentHighest = nil
+end
+
+local function createHighest(inst, text)
+    if not inst or not inst.Parent then return end
+    clearHighest()
+    local part = getRepPart(inst)
+    if not part then return end
+    local ok, bb = pcall(function()
+        local b = Instance.new("BillboardGui", inst)
+        b.Name = HB_NAME
+        b.Size = UDim2.new(0,380,0,100)
+        b.StudsOffset = Vector3.new(0, 5.2, 0)
+        b.AlwaysOnTop = true
+        -- amarillo fuerte para destacar
+        local lbl = Instance.new("TextLabel", b)
+        lbl.Size = UDim2.new(1,0,1,0)
+        lbl.BackgroundTransparency = 0.15
+        lbl.BackgroundColor3 = Color3.fromRGB(40, 38, 8)
+        lbl.Font = Enum.Font.GothamBlack
+        lbl.TextScaled = true
+        lbl.TextColor3 = Color3.fromRGB(255, 215, 0) -- amarillo fuerte
+        lbl.Text = text or (inst.Name or "Top")
+        local rc = Instance.new("UICorner", lbl); rc.CornerRadius = UDim.new(0,10)
+        return b
+    end)
+    if ok then currentHighest = inst end
+end
+
+-- try to get remote (non blocking). If not found, we will warn when user enables Highest.
+pcall(function()
+    highestRemote = ReplicatedStorage:FindFirstChild(REMOTE_NAME)
+end)
+
+-- handler: server pushes { instance = Instance or nil, value = number, name = string, formatted = str }
+local function onServerHighest(payload)
+    if not highestEnabled then return end
+    if not payload or not payload.instance then
+        clearHighest()
+        return
+    end
+    local inst = payload.instance
+    local formatted = payload.formatted or tostring(payload.value or "")
+    local displayName = payload.name or (inst.Name or "Top")
+    local txt = "💰 " .. displayName .. " - " .. formatted .. "/s"
+    pcall(function() createHighest(inst, txt) end)
+    pcall(function() UI.ShowMessage("🏆 Highest marcado: "..displayName) end)
+    -- confirm message bottom-right adicional
+    pcall(function() ShowConfirmation("🏆 Highest: "..displayName.." - "..formatted.."/s") end)
+end
+
+-- Connect remote if available; if not available, inform user when they toggle highest
+if highestRemote then
+    highestRemote.OnClientEvent:Connect(onServerHighest)
+end
+
+UI.CreateOption("Highest Value", function()
+    highestEnabled = not highestEnabled
+    if highestEnabled then
+        UI.ShowMessage("🔎 Highest Value activado")
+        -- if remote missing, warn user to install server script and/or add their UserId to DEV_IDS
+        if not highestRemote then
+            UI.ShowMessage("⚠️ No se encontró feed del servidor. Pega ServerScript en ServerScriptService y añade tu UserId a DEV_IDS.")
+        end
+    else
+        UI.ShowMessage("⏹️ Highest Value desactivado")
+        clearHighest()
+    end
+end)
+
+-- ===== Multi-jump, Noclip, respawn handling (ligero y seguro) =====
+UIS.JumpRequest:Connect(function()
+    if multiJumpEnabled and humanoid then
+        if humanoid.FloorMaterial == Enum.Material.Air and jumps < maxJumps then
+            humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            jumps = jumps + 1
+        end
+    end
+end)
+RunService.Stepped:Connect(function()
+    if humanoid then
+        if humanoid.FloorMaterial ~= Enum.Material.Air then jumps = 0 end
+    end
+    if noclipEnabled and char then
+        for _,pn in pairs({"HumanoidRootPart","Torso","UpperTorso","LowerTorso","Head"}) do
+            local p = char:FindFirstChild(pn)
+            if p and p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+end)
+
+-- rebind references safely on spawn
+player.CharacterAdded:Connect(function(c)
+    bindCharacter(c)
+end)
+if player.Character then bindCharacter(player.Character) end
+
+-- mensaje inicial
+UI.ShowMessage("✅ Emerson Hub v2.2 cargado. Highest listo (esperando feed servidor).")
